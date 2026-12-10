@@ -1,0 +1,20 @@
+
+# Maven generated files
+target/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# Eclipse
+.classpath
+.project
+.settings/
+
+# Compiled Java files
+*.class
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
