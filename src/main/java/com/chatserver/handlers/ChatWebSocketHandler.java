@@ -2,8 +2,12 @@ package com.chatserver.handlers;
 
 import com.chatserver.services.AuthTokenService;
 import com.chatserver.services.ProtocolService;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -12,18 +16,35 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.io.IOException;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.security.Principal;
 
 @Component
 public class ChatWebSocketHandler extends TextWebSocketHandler {
 
+    private static final Logger logger = LoggerFactory.getLogger(ChatWebSocketHandler.class);
+
     private final ProtocolService protocolService;
     private final AuthTokenService authTokenService;
     private final ObjectMapper objectMapper;
-    private final Map<Long, Map<String, WebSocketSession>> roomSessions = new ConcurrentHashMap<>();
+    private final WebSocketSessionManager sessionManager;
 
     @Autowired
+    public ChatWebSocketHandler(ProtocolService protocolService,
+                                AuthTokenService authTokenService,
+                                ObjectMapper objectMapper,
+                                WebSocketSessionManager sessionManager) {
+        this.protocolService = protocolService;
+        this.authTokenService = authTokenService;
+        this.objectMapper = objectMapper;
+        this.sessionManager = sessionManager;
+    }
+
+    public ChatWebSocketHandler(ProtocolService protocolService,
+                                AuthTokenService authTokenService,
+                                ObjectMapper objectMapper) {
+        this(protocolService, authTokenService, objectMapper, new WebSocketSessionManager());
+    }
+
     public ChatWebSocketHandler(ProtocolService protocolService, AuthTokenService authTokenService) {
         this(protocolService, authTokenService, new ObjectMapper());
     }
@@ -32,90 +53,107 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         this(protocolService, new AuthTokenService(), new ObjectMapper());
     }
 
-    public ChatWebSocketHandler(ProtocolService protocolService,
-                                AuthTokenService authTokenService,
-                                ObjectMapper objectMapper) {
-        this.protocolService = protocolService;
-        this.authTokenService = authTokenService;
-        this.objectMapper = objectMapper;
-    }
-
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         Long userId = getAuthenticatedUserId(session);
-        if (userId == null) {
-            session.close(CloseStatus.POLICY_VIOLATION.withReason("Authentication required"));
+        if (userId == null || userId <= 0 || !sessionManager.register(session, userId)) {
+            closeSession(session, CloseStatus.POLICY_VIOLATION.withReason("Authentication required"));
             return;
         }
+
         session.getAttributes().put("userId", userId);
+        logger.info("WebSocket session {} connected for user {}", session.getId(), userId);
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-        Long userId = getAuthenticatedUserId(session);
+        Long userId = sessionManager.getUserId(session.getId());
         if (userId == null) {
-            send(session, "{\"type\":\"ERROR\",\"payload\":{\"code\":\"UNAUTHORIZED\",\"message\":\"Authentication required\"}}");
+            closeSession(session, CloseStatus.POLICY_VIOLATION.withReason("Session is not registered"));
             return;
         }
+
         String response = protocolService.process(userId, message.getPayload());
-        send(session, response);
-        subscribeAndBroadcast(session, response);
+        sessionManager.sendToSession(session.getId(), response);
+        updateRoomMembershipAndBroadcast(session.getId(), response);
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        roomSessions.values().forEach(sessions -> sessions.remove(session.getId()));
+        if (sessionManager.removeSession(session.getId())) {
+            logger.info("WebSocket session {} disconnected: {}", session.getId(), status);
+        }
     }
 
-    public void broadcast(long roomId, String json) {
-        Map<String, WebSocketSession> sessions = roomSessions.get(roomId);
-        if (sessions == null) {
+    @Override
+    public void handleTransportError(WebSocketSession session, Throwable exception) {
+        logger.warn("WebSocket transport error for session {}", session.getId(), exception);
+        sessionManager.removeSession(session.getId());
+        closeSession(session, CloseStatus.SERVER_ERROR);
+    }
+
+    public int sendToUser(long userId, String message) {
+        return sessionManager.sendToUser(userId, message);
+    }
+
+    public int sendToSession(String sessionId, String message) {
+        return sessionManager.sendToSession(sessionId, message);
+    }
+
+    public int broadcastToRoom(long roomId, String message) {
+        return sessionManager.broadcastToRoom(roomId, message);
+    }
+
+    public java.util.Map<String, Long> getActiveSessions() {
+        return sessionManager.getActiveSessions();
+    }
+
+    private void updateRoomMembershipAndBroadcast(String sessionId, String response) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(response);
+        } catch (JsonProcessingException ex) {
+            logger.warn("Protocol service returned invalid JSON for session {}", sessionId, ex);
             return;
         }
-        sessions.values().forEach(session -> {
-            if (session.isOpen()) {
-                try {
-                    session.sendMessage(new TextMessage(json));
-                } catch (IOException ignored) {
-                }
+        if (root == null || !root.isObject()) {
+            logger.warn("Protocol service returned an empty or non-object response for session {}", sessionId);
+            return;
+        }
+
+        String type = root.path("type").asText();
+        JsonNode payload = root.path("payload");
+        if (!payload.isObject() || !payload.path("roomId").canConvertToLong()) {
+            return;
+        }
+
+        long roomId = payload.path("roomId").asLong();
+        if (roomId <= 0) {
+            return;
+        }
+
+        if ("JOIN_SUCCESS".equals(type) || "HISTORY_RESPONSE".equals(type)
+                || "MESSAGE_ACK".equals(type)) {
+            if (!sessionManager.addToRoom(sessionId, roomId)) {
+                return;
             }
-        });
+        }
+
+        if ("MESSAGE_ACK".equals(type)) {
+            broadcastNewMessage(roomId, payload);
+        } else if ("NEW_MESSAGE".equals(type)) {
+            sessionManager.broadcastToRoom(roomId, response);
+        }
     }
 
-    private void subscribeAndBroadcast(WebSocketSession session, String response) {
+    private void broadcastNewMessage(long roomId, JsonNode payload) {
+        ObjectNode event = objectMapper.createObjectNode();
+        event.put("type", "NEW_MESSAGE");
+        event.set("payload", payload.deepCopy());
         try {
-            JsonNode root = objectMapper.readTree(response);
-            String type = root.has("type") ? root.get("type").asText("") : "";
-            JsonNode payload = root.get("payload");
-            if ("MESSAGE_ACK".equals(type) && payload != null) {
-                long roomId = payload.has("roomId") ? payload.get("roomId").asLong() : -1;
-                if (roomId > 0) {
-                    roomSessions.computeIfAbsent(roomId, ignored -> new ConcurrentHashMap<>())
-                            .put(session.getId(), session);
-                    ObjectMapper mapper = objectMapper;
-                    com.fasterxml.jackson.databind.node.ObjectNode broadcast =
-                            mapper.createObjectNode();
-                    broadcast.set("payload", payload.deepCopy());
-                    broadcast.put("type", "NEW_MESSAGE");
-                    broadcast(roomId, broadcast.toString());
-                }
-                return;
-            }
-            if (!"NEW_MESSAGE".equals(type) || payload == null) {
-                if ("JOIN_SUCCESS".equals(type) && payload != null && payload.has("roomId")) {
-                    long roomId = payload.get("roomId").asLong();
-                    roomSessions.computeIfAbsent(roomId, ignored -> new ConcurrentHashMap<>())
-                            .put(session.getId(), session);
-                }
-                return;
-            }
-            long roomId = payload.has("roomId") ? payload.get("roomId").asLong() : -1;
-            if (roomId > 0) {
-                roomSessions.computeIfAbsent(roomId, ignored -> new ConcurrentHashMap<>())
-                        .put(session.getId(), session);
-                broadcast(roomId, response);
-            }
-        } catch (Exception ignored) {
+            sessionManager.broadcastToRoom(roomId, objectMapper.writeValueAsString(event));
+        } catch (JsonProcessingException ex) {
+            logger.error("Unable to serialize broadcast for room {}", roomId, ex);
         }
     }
 
@@ -124,23 +162,30 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         if (attribute instanceof Number number) {
             return number.longValue();
         }
-        if (session.getPrincipal() != null) {
+        Principal principal = session.getPrincipal();
+        if (principal != null) {
             try {
-                return Long.valueOf(session.getPrincipal().getName());
-            } catch (NumberFormatException ignored) {
+                return Long.valueOf(principal.getName());
+            } catch (NumberFormatException ex) {
+                logger.warn("WebSocket session {} has a non-numeric principal", session.getId());
             }
         }
-        Long headerUserId = authTokenService.extractPrincipal(
+        return authTokenService.extractPrincipal(
                 session.getHandshakeHeaders(),
                 session.getUri(),
-                session.getPrincipal()
+                principal
         );
-        return headerUserId;
     }
 
-    private void send(WebSocketSession session, String json) throws IOException {
-        if (session.isOpen()) {
-            session.sendMessage(new TextMessage(json));
+    private void closeSession(WebSocketSession session, CloseStatus status) {
+        sessionManager.removeSession(session.getId());
+        if (!session.isOpen()) {
+            return;
+        }
+        try {
+            session.close(status);
+        } catch (IOException ex) {
+            logger.warn("Failed to close WebSocket session {}", session.getId(), ex);
         }
     }
 }
