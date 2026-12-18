@@ -154,6 +154,10 @@ public class ChatService {
         return fetchHistory(roomId, lastSeenSequence, limit);
     }
 
+    public void validateMembership(long roomId, long userId) {
+        ensureMember(roomId, userId);
+    }
+
     private void ensureRoomExists(long roomId) {
         if (!roomRepository.existsById(roomId)) {
             throw new ResourceNotFoundException("Room not found");

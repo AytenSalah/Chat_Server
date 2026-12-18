@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -80,6 +81,7 @@ public class ProtocolService {
             }
             return switch (type) {
                 case JOIN_ROOM -> joinRoom(requestId, authenticatedUserId, payload);
+                case UNSUBSCRIBE_ROOM -> unsubscribeRoom(requestId, authenticatedUserId, payload);
                 case SEND_MESSAGE -> sendMessage(requestId, authenticatedUserId, payload);
                 case FETCH_HISTORY -> fetchHistory(requestId, authenticatedUserId, payload);
                 case RESUME -> resume(requestId, authenticatedUserId, payload);
@@ -114,6 +116,14 @@ public class ProtocolService {
         String password = passwordNode == null ? "" : passwordNode.asText();
         var result = chatService.joinRoom(roomId, userId, password);
         return serverEnvelope(requestId, ServerMessageType.JOIN_SUCCESS, result);
+    }
+
+    private String unsubscribeRoom(String requestId, long userId, JsonNode payload) {
+        long roomId = requiredLong(payload, "roomId");
+        rejectIfPresent(payload, "userId", userId);
+        chatService.validateMembership(roomId, userId);
+        return serverEnvelope(requestId, ServerMessageType.UNSUBSCRIBE_SUCCESS,
+                Map.of("roomId", roomId));
     }
 
     private String sendMessage(String requestId, long userId, JsonNode payload) {

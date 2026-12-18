@@ -132,14 +132,15 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        if ("JOIN_SUCCESS".equals(type) || "HISTORY_RESPONSE".equals(type)
-                || "MESSAGE_ACK".equals(type)) {
+        if ("JOIN_SUCCESS".equals(type) || "HISTORY_RESPONSE".equals(type)) {
             if (!sessionManager.addToRoom(sessionId, roomId)) {
                 return;
             }
         }
 
-        if ("MESSAGE_ACK".equals(type)) {
+        if ("UNSUBSCRIBE_SUCCESS".equals(type)) {
+            sessionManager.removeFromRoom(sessionId, roomId);
+        } else if ("MESSAGE_ACK".equals(type)) {
             if (!payload.path("duplicate").asBoolean(false)) {
                 broadcastNewMessage(roomId, payload);
             }
