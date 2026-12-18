@@ -19,17 +19,19 @@ All frames are UTF-8 JSON text. Every frame has this envelope:
 | Type | Required payload | Optional payload | Behavior |
 |---|---|---|---|
 | `JOIN_ROOM` | `roomId` positive integer | `password` string; `userId` positive integer equal to the handshake identity | Verifies the room password, joins the user, and subscribes this connection to room events. |
+| `UNSUBSCRIBE_ROOM` | `roomId` positive integer | `userId` positive integer equal to the handshake identity | Verifies membership and unsubscribes only this WebSocket connection. Persistent membership is retained. |
 | `SEND_MESSAGE` | `roomId` positive integer, `clientMessageId` UUID, non-blank `content` string | `senderId` positive integer equal to the handshake identity | Persists a message from the handshake identity. `content` is limited to 4,000 characters by default. |
 | `FETCH_HISTORY` | `roomId` positive integer | `afterSequence` non-negative integer (default `0`), `limit` integer from `1` through `100` (default `50`), `userId` positive integer equal to the handshake identity | Returns member-visible messages whose sequence is greater than `afterSequence`. The connection is subscribed to that room. |
 | `RESUME` | `roomId` positive integer | `lastSeenSequence` non-negative integer (default `0`), `limit` integer from `1` through `100` (default `50`), `userId` positive integer equal to the handshake identity | Returns member-visible messages after the client's last persisted sequence. The connection is subscribed to that room. |
 
-Integers must be JSON integers (not strings, fractions, or booleans). Supplied `userId` and `senderId` values are compatibility checks only; identity always comes from the handshake. Room membership is required for sending, fetching history, and resuming.
+Integers must be JSON integers (not strings, fractions, or booleans). Supplied `userId` and `senderId` values are compatibility checks only; identity always comes from the handshake. Room membership is required for sending, fetching history, resuming, and unsubscribing. `SEND_MESSAGE` does not subscribe a connection; use `JOIN_ROOM`, `FETCH_HISTORY`, or `RESUME` to subscribe.
 
 ## Server-to-client messages
 
 | Type | Payload | Meaning |
 |---|---|---|
 | `JOIN_SUCCESS` | `roomId`, `userId`, `latestSequence` | Room membership succeeded; `latestSequence` is the current high-water mark at join time. |
+| `UNSUBSCRIBE_SUCCESS` | `roomId` | This connection is no longer subscribed; the user's persistent membership remains. |
 | `MESSAGE_ACK` | `messageId`, `roomId`, `senderId`, `clientMessageId`, `sequenceNumber`, `content`, `createdAt`, `duplicate` | The message is durably accepted, or an idempotent retry resolves to the already stored message. |
 | `NEW_MESSAGE` | `messageId`, `roomId`, `senderId`, `clientMessageId`, `sequenceNumber`, `content`, `createdAt` | A newly stored room message, broadcast to subscribed connections. Retries do not create a second broadcast. |
 | `HISTORY_RESPONSE` | `roomId`, `afterSequence`, `limit`, `hasMore`, `messages` | Ordered page of messages after the requested sequence. Each message contains the `NEW_MESSAGE` fields. |
@@ -78,6 +80,13 @@ Validation failure:
 
 ```json
 {"requestId":"m1","type":"ERROR","payload":{"code":"VALIDATION_ERROR","message":"roomId must be positive"}}
+```
+
+Unsubscribe this connection from a room:
+
+```json
+{"requestId":"u1","type":"UNSUBSCRIBE_ROOM","payload":{"roomId":9}}
+{"requestId":"u1","type":"UNSUBSCRIBE_SUCCESS","payload":{"roomId":9}}
 ```
 
 ## Acknowledgment, ordering, and recovery
