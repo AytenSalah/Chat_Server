@@ -140,7 +140,9 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         }
 
         if ("MESSAGE_ACK".equals(type)) {
-            broadcastNewMessage(roomId, payload);
+            if (!payload.path("duplicate").asBoolean(false)) {
+                broadcastNewMessage(roomId, payload);
+            }
         } else if ("NEW_MESSAGE".equals(type)) {
             sessionManager.broadcastToRoom(roomId, response);
         }
@@ -149,7 +151,9 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     private void broadcastNewMessage(long roomId, JsonNode payload) {
         ObjectNode event = objectMapper.createObjectNode();
         event.put("type", "NEW_MESSAGE");
-        event.set("payload", payload.deepCopy());
+        ObjectNode message = payload.deepCopy();
+        message.remove("duplicate");
+        event.set("payload", message);
         try {
             sessionManager.broadcastToRoom(roomId, objectMapper.writeValueAsString(event));
         } catch (JsonProcessingException ex) {
