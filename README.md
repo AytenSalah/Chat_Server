@@ -19,3 +19,7 @@ mvn clean spring-boot:run
 ```
 
 The development profile listens on port `8081`; the WebSocket endpoint is `/ws`.
+
+## WebSocket protocol
+
+The message envelope, operation payloads, validation rules, error codes, and recovery behavior are specified in [docs/websocket-protocol.md](docs/websocket-protocol.md).
