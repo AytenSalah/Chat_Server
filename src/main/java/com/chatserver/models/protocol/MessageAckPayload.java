@@ -1,5 +1,6 @@
 package com.chatserver.models.protocol;
 
+import java.time.Instant;
 import java.util.UUID;
 
 public record MessageAckPayload(
@@ -7,6 +8,9 @@ public record MessageAckPayload(
         long roomId,
         long senderId,
         UUID clientMessageId,
-        long sequenceNumber
+        long sequenceNumber,
+        String content,
+        Instant createdAt,
+        boolean duplicate
 ) {
 }
