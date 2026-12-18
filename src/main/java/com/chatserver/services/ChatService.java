@@ -101,7 +101,7 @@ public class ChatService {
 
         var duplicate = messageRepository.findByRoomIdAndSenderIdAndClientMessageId(roomId, senderId, clientMessageId);
         if (duplicate.isPresent()) {
-            return toAck(duplicate.get());
+            return toAck(duplicate.get(), true);
         }
 
         RoomCounter counter = roomCounterRepository.findById(roomId)
@@ -113,7 +113,7 @@ public class ChatService {
         Message message = messageRepository.save(
                 new Message(roomId, senderId, clientMessageId, sequence, content)
         );
-        return toAck(message);
+        return toAck(message, false);
     }
 
     public MessageAckPayload sendMessage(long roomId, long senderId, UUID clientMessageId,
@@ -166,13 +166,16 @@ public class ChatService {
         }
     }
 
-    private MessageAckPayload toAck(Message message) {
+    private MessageAckPayload toAck(Message message, boolean duplicate) {
         return new MessageAckPayload(
                 message.getMessageId(),
                 message.getRoomId(),
                 message.getSenderId(),
                 message.getClientMessageId(),
-                message.getSequenceNumber()
+                message.getSequenceNumber(),
+                message.getContent(),
+                message.getCreatedAt().toInstant(ZoneOffset.UTC),
+                duplicate
         );
     }
 
