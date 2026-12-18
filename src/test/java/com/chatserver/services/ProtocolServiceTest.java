@@ -1,6 +1,7 @@
 package com.chatserver.services;
 
 import com.chatserver.models.protocol.MessageAckPayload;
+import com.chatserver.exception.BadRequestException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ProtocolServiceTest {
@@ -85,5 +88,27 @@ class ProtocolServiceTest {
         String response = service.process(7, json);
 
         assertTrue(response.contains("VALIDATION_ERROR"));
+    }
+
+    @Test
+    void unsubscribesOnlyAfterVerifyingRoomMembership() throws Exception {
+        String response = service.process(7,
+                "{\"requestId\":\"u1\",\"type\":\"UNSUBSCRIBE_ROOM\",\"payload\":{\"roomId\":9}}");
+
+        assertEquals("UNSUBSCRIBE_SUCCESS", new ObjectMapper().readTree(response).path("type").asText());
+        assertEquals(9, new ObjectMapper().readTree(response).path("payload").path("roomId").asLong());
+        verify(chatService).validateMembership(9, 7);
+    }
+
+    @Test
+    void rejectsUnsubscribeWhenUserIsNotAMember() {
+        doThrow(new BadRequestException("User is not a member of the room"))
+                .when(chatService).validateMembership(9, 7);
+
+        String response = service.process(7,
+                "{\"type\":\"UNSUBSCRIBE_ROOM\",\"payload\":{\"roomId\":9}}");
+
+        assertTrue(response.contains("\"type\":\"ERROR\""));
+        assertTrue(response.contains("\"code\":\"BAD_REQUEST\""));
     }
 }

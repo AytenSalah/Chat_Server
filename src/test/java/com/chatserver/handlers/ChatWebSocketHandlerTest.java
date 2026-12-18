@@ -115,6 +115,36 @@ class ChatWebSocketHandlerTest {
         verify(recipient, never()).sendMessage(any(TextMessage.class));
     }
 
+    @Test
+    void unsubscribeStopsRoomEventsForOnlyThatConnection() throws Exception {
+        ProtocolService protocolService = mock(ProtocolService.class);
+        WebSocketSessionManager sessionManager = new WebSocketSessionManager();
+        ChatWebSocketHandler handler = new ChatWebSocketHandler(
+                protocolService,
+                new AuthTokenService("test-secret"),
+                new ObjectMapper(),
+                sessionManager
+        );
+        WebSocketSession firstConnection = openSession("first", "1");
+        WebSocketSession secondConnection = openSession("second", "1");
+        handler.afterConnectionEstablished(firstConnection);
+        handler.afterConnectionEstablished(secondConnection);
+        sessionManager.addToRoom("first", 9);
+        sessionManager.addToRoom("second", 9);
+        when(protocolService.process(1, "unsubscribe"))
+                .thenReturn("{\"type\":\"UNSUBSCRIBE_SUCCESS\",\"payload\":{\"roomId\":9}}");
+
+        handler.handleTextMessage(firstConnection, new TextMessage("unsubscribe"));
+        when(protocolService.process(1, "send"))
+                .thenReturn("{\"type\":\"MESSAGE_ACK\",\"payload\":{\"roomId\":9,\"duplicate\":false}}");
+        handler.handleTextMessage(firstConnection, new TextMessage("send"));
+        clearInvocations(firstConnection, secondConnection);
+
+        assertEquals(1, handler.broadcastToRoom(9, "room event"));
+        verify(firstConnection, never()).sendMessage(any(TextMessage.class));
+        verify(secondConnection).sendMessage(any(TextMessage.class));
+    }
+
     private WebSocketSession openSession(String id, String userId) {
         WebSocketSession session = mock(WebSocketSession.class);
         when(session.getId()).thenReturn(id);

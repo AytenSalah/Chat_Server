@@ -59,6 +59,23 @@ class WebSocketSessionManagerTest {
     }
 
     @Test
+    void unsubscribesOnlyTheSelectedSessionFromARoom() throws Exception {
+        WebSocketSession unsubscribed = openSession("unsubscribed");
+        WebSocketSession stillSubscribed = openSession("still-subscribed");
+        manager.register(unsubscribed, 10);
+        manager.register(stillSubscribed, 20);
+        manager.addToRoom("unsubscribed", 5);
+        manager.addToRoom("still-subscribed", 5);
+
+        assertTrue(manager.removeFromRoom("unsubscribed", 5));
+
+        assertEquals(1, manager.broadcastToRoom(5, "room update"));
+        verify(unsubscribed, never()).sendMessage(any(TextMessage.class));
+        verify(stillSubscribed).sendMessage(any(TextMessage.class));
+        assertFalse(manager.removeFromRoom("unsubscribed", 5));
+    }
+
+    @Test
     void removesSessionsThatFailDuringSend() throws Exception {
         WebSocketSession failingSession = openSession("failed");
         doThrow(new IOException("socket closed"))
