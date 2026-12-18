@@ -73,6 +73,27 @@ public class WebSocketSessionManager {
         return true;
     }
 
+    public synchronized boolean removeFromRoom(String sessionId, long roomId) {
+        if (roomId <= 0) {
+            throw new IllegalArgumentException("roomId must be positive");
+        }
+
+        ActiveSession activeSession = sessionsById.get(sessionId);
+        if (activeSession == null) {
+            return false;
+        }
+        if (!activeSession.session.isOpen()) {
+            removeSessionLocked(sessionId);
+            return false;
+        }
+        if (!activeSession.roomIds.remove(roomId)) {
+            return false;
+        }
+
+        removeFromIndex(sessionIdsByRoom, roomId, sessionId);
+        return true;
+    }
+
     public synchronized boolean removeSession(String sessionId) {
         return removeSessionLocked(sessionId);
     }
